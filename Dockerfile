@@ -1,15 +1,18 @@
 # ==============================================================================
 # aify-llamacpp — Self-contained LLM inference
 # ==============================================================================
-# Uses official llama.cpp server for inference (latest model support)
+# Uses the official llama.cpp server for inference, pinned for reproducible builds.
 # + Python for model download and management
 # CUDA image includes both CPU and GPU backends — auto-detects at runtime
 
-# Stage 1: Get llama-server + libs from official CUDA image (supports CPU+GPU)
-FROM ghcr.io/ggml-org/llama.cpp:server-cuda AS llama-server
+# Stage 1: Get llama-server + libs from the pinned official CUDA image.
+# Pin = :server-cuda at build b10133. To bump: docker manifest inspect ghcr.io/ggml-org/llama.cpp:server-cuda
+FROM ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:22e0e3bfe967af4fd1df6a918022abbfd4e72e4d40a4769e616a4176790acbcb AS llama-server
 
-# Stage 2: Build the service on CUDA base for runtime libs
-FROM nvidia/cuda:12.6.3-runtime-ubuntu24.04
+# Stage 2: Build the service on CUDA base for runtime libs.
+# Must match the CUDA version llama.cpp is built against (.devops/cuda.Dockerfile CUDA_VERSION),
+# because stage 1 only ships llama-server + ggml libs — libcudart/libcublas come from this base.
+FROM nvidia/cuda:12.8.1-runtime-ubuntu24.04
 
 # Install Python 3.12 and essentials
 RUN apt-get update && apt-get install -y --no-install-recommends \
