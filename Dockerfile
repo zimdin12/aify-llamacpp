@@ -5,9 +5,51 @@
 # + Python for model download and management
 # CUDA image includes both CPU and GPU backends — auto-detects at runtime
 
-# Stage 1: Get llama-server + libs from the pinned official CUDA image.
-# Pin = :server-cuda at build b10133. To bump: docker manifest inspect ghcr.io/ggml-org/llama.cpp:server-cuda
-FROM ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:22e0e3bfe967af4fd1df6a918022abbfd4e72e4d40a4769e616a4176790acbcb AS llama-server
+# Which llama-server to use: "prebuilt" (default, fast) or "source" (upstream
+# checkout with patches/*.patch applied -- see patches/README.md). Selected at the
+# bottom of this block via FROM llama-${LLAMACPP_VARIANT}.
+ARG LLAMACPP_VARIANT=prebuilt
+
+# --- Stage 1a: the official prebuilt binary. Default path, no compile. ---
+# Pin = :server-cuda at build b10133. Bump with scripts/update-llamacpp.sh
+FROM ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:22e0e3bfe967af4fd1df6a918022abbfd4e72e4d40a4769e616a4176790acbcb AS llama-prebuilt
+
+# --- Stage 1b: build upstream from source with our patches on top. ---
+# Only used when LLAMACPP_VARIANT=source. Expensive (a CUDA build takes tens of
+# minutes), so it is opt-in and the prebuilt path stays the default.
+FROM nvidia/cuda:12.8.1-devel-ubuntu24.04 AS llama-source
+ARG LLAMACPP_REF=b10133
+ARG CUDA_ARCHITECTURES=89
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git cmake build-essential libcurl4-openssl-dev ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+RUN git clone --depth 1 --branch ${LLAMACPP_REF} https://github.com/ggml-org/llama.cpp /src
+# Patches are applied in filename order and MUST all apply cleanly -- a patch that
+# has been upstreamed or has bit-rotted should fail the build, not be skipped.
+COPY patches/ /patches/
+RUN set -eux; \
+    cd /src; \
+    for p in /patches/*.patch; do \
+      [ -e "$p" ] || continue; \
+      echo "applying $(basename "$p")"; \
+      git apply --verbose "$p"; \
+    done
+RUN cmake -S /src -B /build \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DGGML_CUDA=ON \
+      -DCMAKE_CUDA_ARCHITECTURES=${CUDA_ARCHITECTURES} \
+      -DLLAMA_CURL=ON \
+      -DLLAMA_BUILD_TESTS=OFF \
+      -DLLAMA_BUILD_EXAMPLES=OFF \
+ && cmake --build /build --config Release -j"$(nproc)" --target llama-server
+# Mirror the layout of the prebuilt image (/app holds the binary + libs) so the
+# runtime stage below is identical for both variants.
+RUN mkdir -p /app \
+ && cp /build/bin/llama-server /app/ \
+ && find /build -name '*.so' -exec cp {} /app/ \;
+
+# --- Select the variant ---
+FROM llama-${LLAMACPP_VARIANT} AS llama-server
 
 # Stage 2: Build the service on CUDA base for runtime libs.
 # Must match the CUDA version llama.cpp is built against (.devops/cuda.Dockerfile CUDA_VERSION),
