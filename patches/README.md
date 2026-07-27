@@ -29,6 +29,24 @@ docker compose build \
 `CUDA_ARCHITECTURES` defaults to `89` (Ada / RTX 4090). Set it for other cards —
 building all architectures is much slower.
 
+## Build notes
+
+The source stage mirrors upstream's `.devops/cuda.Dockerfile`. Two flags are
+load-bearing and a source build fails without them — both were found the hard way:
+
+- **`-Wl,--allow-shlib-undefined`** — `libggml-cuda` references CUDA *driver* symbols
+  (`cuMemMap`, `cuGetErrorString`, …) from `libcuda.so`, which exists only at runtime
+  via the NVIDIA container runtime. Without this the link fails with a wall of
+  `undefined reference` errors that look like a broken toolchain but are not.
+- **`cp -P` over `*.so*`** — the libs are versioned (`libggml-cuda.so.0.17.0`) behind
+  symlinks. Copying plain `*.so` without preserving links silently produces an image
+  whose loader cannot find the backends.
+
+`GGML_NATIVE=OFF` keeps the build from tuning for whatever machine produced the image.
+
+If you bump `LLAMACPP_REF` and the build breaks, diff our cmake invocation against
+upstream's `.devops/cuda.Dockerfile` first — that is usually where it drifted.
+
 ## Adding a patch
 
 ```bash

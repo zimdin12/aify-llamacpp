@@ -20,9 +20,12 @@ FROM ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:22e0e3bfe967af4fd1df6a918022a
 FROM nvidia/cuda:12.8.1-devel-ubuntu24.04 AS llama-source
 ARG LLAMACPP_REF=b10133
 ARG CUDA_ARCHITECTURES=89
+ARG GCC_VERSION=14
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    git cmake build-essential libcurl4-openssl-dev ca-certificates \
+    git cmake build-essential libcurl4-openssl-dev ca-certificates libgomp1 \
+    gcc-${GCC_VERSION} g++-${GCC_VERSION} \
     && rm -rf /var/lib/apt/lists/*
+ENV CC=gcc-14 CXX=g++-14 CUDAHOSTCXX=g++-14
 RUN git clone --depth 1 --branch ${LLAMACPP_REF} https://github.com/ggml-org/llama.cpp /src
 # Patches are applied in filename order and MUST all apply cleanly -- a patch that
 # has been upstreamed or has bit-rotted should fail the build, not be skipped.
@@ -34,19 +37,28 @@ RUN set -eux; \
       echo "applying $(basename "$p")"; \
       git apply --verbose "$p"; \
     done
+# Flags mirror upstream's .devops/cuda.Dockerfile. Two are load-bearing:
+#   --allow-shlib-undefined : libggml-cuda references CUDA *driver* symbols
+#     (cuMemMap, cuGetErrorString, ...) which live in libcuda.so. That only exists
+#     at runtime via the NVIDIA container runtime, so the link must tolerate them.
+#   GGML_NATIVE=OFF : do not tune for the machine that happens to build the image.
 RUN cmake -S /src -B /build \
       -DCMAKE_BUILD_TYPE=Release \
       -DGGML_CUDA=ON \
+      -DGGML_NATIVE=OFF \
       -DCMAKE_CUDA_ARCHITECTURES=${CUDA_ARCHITECTURES} \
       -DLLAMA_CURL=ON \
       -DLLAMA_BUILD_TESTS=OFF \
-      -DLLAMA_BUILD_EXAMPLES=OFF \
- && cmake --build /build --config Release -j"$(nproc)" --target llama-server
-# Mirror the layout of the prebuilt image (/app holds the binary + libs) so the
-# runtime stage below is identical for both variants.
+      -DCMAKE_EXE_LINKER_FLAGS=-Wl,--allow-shlib-undefined \
+      -DLLAMA_BUILD_NUMBER="$(echo "${LLAMACPP_REF}" | tr -dc '0-9')" \
+      -DLLAMA_BUILD_COMMIT="$(git -C /src rev-parse --short HEAD)" \
+ && cmake --build /build --config Release -j"$(nproc)"
+# Mirror the prebuilt image's layout (/app holds the binary + libs). Copy *.so*
+# with -P: the libs are versioned (libggml-cuda.so.0.17.0) behind symlinks, and
+# copying only "*.so" without preserving links loses the runtime lookup.
 RUN mkdir -p /app \
  && cp /build/bin/llama-server /app/ \
- && find /build -name '*.so' -exec cp {} /app/ \;
+ && find /build -name '*.so*' -exec cp -P {} /app/ \;
 
 # --- Select the variant ---
 FROM llama-${LLAMACPP_VARIANT} AS llama-server
