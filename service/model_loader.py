@@ -39,6 +39,7 @@ class ModelLoader:
             "description": self.model_config.get("description", ""),
             "context_length": self.model_config.get("context_length", 0),
             "loaded": self.is_loaded,
+            "multimodal": bool(self.model_config.get("mmproj_filename")),
         }
         if self.is_embedding:
             info["embedding_dims"] = self.model_config.get("embedding_dims")
@@ -55,13 +56,13 @@ class ModelLoader:
         with open(config_path) as f:
             return json.load(f)
 
-    def _download_model(self, repo: str, filename: str) -> str:
-        """Download GGUF from HuggingFace if not cached."""
-        model_path = Path(self.config.model_dir) / filename
+    def _download_artifact(self, repo: str, filename: str) -> str:
+        """Download a model-related artifact from HuggingFace if not cached."""
+        artifact_path = Path(self.config.model_dir) / filename
 
-        if model_path.exists():
-            logger.info(f"Model already cached: {model_path}")
-            return str(model_path)
+        if artifact_path.exists():
+            logger.info(f"Artifact already cached: {artifact_path}")
+            return str(artifact_path)
 
         logger.info(f"Downloading {filename} from {repo}...")
         os.makedirs(self.config.model_dir, exist_ok=True)
@@ -76,6 +77,10 @@ class ModelLoader:
         logger.info(f"Downloaded to: {path}")
         return str(path)
 
+    def _download_model(self, repo: str, filename: str) -> str:
+        """Download GGUF from HuggingFace if not cached."""
+        return self._download_artifact(repo, filename)
+
     def load(self):
         """Read config, download if needed, load model."""
         if not self.config.model_name:
@@ -88,6 +93,12 @@ class ModelLoader:
         repo = self.model_config["repo"]
         filename = self.model_config["filename"]
         self._model_path = self._download_model(repo, filename)
+        mmproj_filename = self.model_config.get("mmproj_filename")
+        if mmproj_filename:
+            self._download_artifact(
+                self.model_config.get("mmproj_repo", repo),
+                mmproj_filename,
+            )
 
         # Resolve parameters (env overrides > model config > defaults)
         ctx = self.config.context_length if self.config.context_length > 0 else self.model_config.get("context_length", 4096)

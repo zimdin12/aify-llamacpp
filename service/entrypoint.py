@@ -10,6 +10,7 @@ aify-llamacpp — Entrypoint
 import json
 import logging
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -34,11 +35,11 @@ def load_model_config(model_name: str, config_dir: str) -> dict:
         return json.load(f)
 
 
-def download_model(repo: str, filename: str, model_dir: str, hf_token: str = "") -> str:
-    model_path = Path(model_dir) / filename
-    if model_path.exists():
-        logger.info(f"Model cached: {model_path}")
-        return str(model_path)
+def download_artifact(repo: str, filename: str, model_dir: str, hf_token: str = "") -> str:
+    artifact_path = Path(model_dir) / filename
+    if artifact_path.exists():
+        logger.info(f"Artifact cached: {artifact_path}")
+        return str(artifact_path)
 
     logger.info(f"Downloading {filename} from {repo}...")
     os.makedirs(model_dir, exist_ok=True)
@@ -53,13 +54,71 @@ def download_model(repo: str, filename: str, model_dir: str, hf_token: str = "")
     return str(path)
 
 
+SPLIT_NAME = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$")
+
+
+def split_siblings(filename: str) -> list:
+    """The other files of a split GGUF, named from its first split; [] for a single file.
+
+    llama-server opens split 1 and looks for the rest next to it under the same
+    numbering, so every one of them has to be on disk before it starts.
+    """
+    match = SPLIT_NAME.search(filename)
+    if not match:
+        return []
+    index, count = int(match.group(1)), int(match.group(2))
+    if index != 1:
+        raise ValueError(f"{filename}: the catalog must name split 00001, not split {index}")
+    prefix = filename[:match.start()]
+    return [f"{prefix}-{i:05d}-of-{count:05d}.gguf" for i in range(2, count + 1)]
+
+
+def fetch_split(name: str, model_config: dict, model_dir: str, hf_token: str) -> str:
+    """Put one split on disk under the name llama-server expects.
+
+    Most repos ship every split side by side. Some ship a split once for all
+    their quants under another name (ISTA-DASLab's shared n-gram table); a
+    `split_sources` entry fetches that file and links it in under the split name.
+    """
+    source = model_config.get("split_sources", {}).get(name)
+    if source is None:
+        return download_artifact(model_config["repo"], name, model_dir, hf_token)
+
+    target = download_artifact(source.get("repo", model_config["repo"]), source["filename"], model_dir, hf_token)
+    link = Path(model_dir) / name
+    if not link.exists():
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(os.path.relpath(target, link.parent))
+        logger.info(f"Linked split {name} -> {source['filename']}")
+    return str(link)
+
+
+def download_model(model_config: dict, model_dir: str, hf_token: str = "") -> str:
+    """Download the model file and, for a split GGUF, every other split."""
+    filename = model_config["filename"]
+    siblings = split_siblings(filename)
+    unknown = set(model_config.get("split_sources", {})) - set(siblings)
+    if unknown:
+        raise ValueError(f"split_sources names files that are not splits of {filename}: {sorted(unknown)}")
+
+    model_path = download_artifact(model_config["repo"], filename, model_dir, hf_token)
+    for name in siblings:
+        fetch_split(name, model_config, model_dir, hf_token)
+    return model_path
+
+
 def build_server_args(model_path: str, model_config: dict) -> list:
     """Build llama-server command-line arguments."""
     port = os.getenv("SERVICE_PORT", "8080")
     gpu_layers = int(os.getenv("GPU_LAYERS", "-1"))
     ctx = int(os.getenv("CONTEXT_LENGTH", "0"))
-    n_batch = int(os.getenv("N_BATCH", "512"))
-    n_threads = int(os.getenv("N_THREADS", "0"))
+    # Env first, then the catalog -- same precedence as ctx below. The catalog is
+    # what actually propagates: it is synced to the shared volume and re-read on
+    # every start, whereas environment is fixed when the container is CREATED, so
+    # an env-only setting silently keeps its old value across a stop/start. That
+    # cost a benchmark arm: the catalog said 2048 and the process ran 512.
+    n_batch = int(os.getenv("N_BATCH", "0")) or int(model_config.get("n_batch", 512))
+    n_threads = int(os.getenv("N_THREADS", "0")) or int(model_config.get("n_threads", 0))
     flash_attn = os.getenv("FLASH_ATTENTION", "true").lower() == "true"
 
     if ctx == 0:
@@ -84,6 +143,13 @@ def build_server_args(model_path: str, model_config: dict) -> list:
     # Embedding model: enable embedding endpoint
     if model_config.get("type") == "embedding":
         args.append("--embedding")
+
+    mmproj_filename = model_config.get("mmproj_filename")
+    if mmproj_filename:
+        mmproj_repo = model_config.get("mmproj_repo", model_config["repo"])
+        mmproj_path = str(Path(os.getenv("MODEL_DIR", "/data/models")) / mmproj_filename)
+        logger.info(f"Enabling multimodal projector: {mmproj_filename} from {mmproj_repo}")
+        args.extend(["--mmproj", mmproj_path])
 
     # Extra args from model config (e.g. --reasoning-budget, --no-mmap, --jinja, --cache-type-k)
     extra = model_config.get("extra_args", [])
@@ -118,12 +184,17 @@ def main():
     logger.info(f"Model: {model_name} — {model_config.get('description', '')}")
 
     # 2. Download model
-    model_path = download_model(
-        model_config["repo"],
-        model_config["filename"],
-        model_dir,
-        hf_token,
-    )
+    model_path = download_model(model_config, model_dir, hf_token)
+
+    mmproj_filename = model_config.get("mmproj_filename")
+    mmproj_path = None
+    if mmproj_filename:
+        mmproj_path = download_artifact(
+            model_config.get("mmproj_repo", model_config["repo"]),
+            mmproj_filename,
+            model_dir,
+            hf_token,
+        )
 
     # 3. Build and launch llama-server
     args = build_server_args(model_path, model_config)
@@ -138,6 +209,8 @@ def main():
         "context_length": model_config.get("context_length", 4096),
         "embedding_dims": model_config.get("embedding_dims"),
         "model_path": model_path,
+        "multimodal": bool(mmproj_filename),
+        "mmproj_path": mmproj_path,
     }))
 
     # Forward signals to child process

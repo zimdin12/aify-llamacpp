@@ -43,6 +43,7 @@ Create a JSON file in `config/models/`:
 {
   "repo": "TheBloke/SomeModel-GGUF",
   "filename": "some-model.Q4_K_M.gguf",
+  "mmproj_filename": "mmproj.gguf",
   "context_length": 8192,
   "gpu_layers": -1,
   "chat_format": "chatml",
@@ -54,6 +55,8 @@ Create a JSON file in `config/models/`:
 
 - `repo` — HuggingFace repo ID
 - `filename` — GGUF file within the repo
+- `mmproj_filename` — optional multimodal projector GGUF for image-capable models
+- `mmproj_repo` — optional HuggingFace repo for the projector; defaults to `repo`
 - `type` — `"chat"` or `"embedding"`
 - `chat_format` — chat template hint (usually `null` — llama-server auto-detects from GGUF metadata)
 - `embedding_dims` — set for embedding models, `null` for chat models
@@ -70,6 +73,8 @@ Then set `MODEL_NAME=your-config-name` in `.env`.
 | `/v1/completions` | POST | Text completion (streaming supported) |
 | `/v1/embeddings` | POST | Text embeddings (embedding models only) |
 | `/v1/models` | GET | List loaded model |
+
+For multimodal models configured with `mmproj_filename`, `llama-server` also accepts OpenAI-style image inputs on `/v1/chat/completions`.
 
 ### Service
 

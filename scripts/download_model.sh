@@ -19,6 +19,8 @@ fi
 
 REPO=$(python3 -c "import json; print(json.load(open('$CONFIG_FILE'))['repo'])")
 FILENAME=$(python3 -c "import json; print(json.load(open('$CONFIG_FILE'))['filename'])")
+MMPROJ_FILENAME=$(python3 -c "import json; data=json.load(open('$CONFIG_FILE')); print(data.get('mmproj_filename', ''))")
+MMPROJ_REPO=$(python3 -c "import json; data=json.load(open('$CONFIG_FILE')); print(data.get('mmproj_repo', data['repo']))")
 
 echo "Downloading $MODEL_NAME from $REPO..."
 mkdir -p "$MODEL_DIR"
@@ -29,5 +31,14 @@ from huggingface_hub import hf_hub_download
 path = hf_hub_download(repo_id='$REPO', filename='$FILENAME', local_dir='$MODEL_DIR')
 print(f'Downloaded to: {path}')
 "
+
+if [ -n "$MMPROJ_FILENAME" ]; then
+    echo "Downloading multimodal projector $MMPROJ_FILENAME from $MMPROJ_REPO..."
+    python3 -c "
+from huggingface_hub import hf_hub_download
+path = hf_hub_download(repo_id='$MMPROJ_REPO', filename='$MMPROJ_FILENAME', local_dir='$MODEL_DIR')
+print(f'Downloaded mmproj to: {path}')
+"
+fi
 
 echo "Done! Model ready at $MODEL_DIR/$FILENAME"

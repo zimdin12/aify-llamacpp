@@ -11,14 +11,18 @@
 ARG LLAMACPP_VARIANT=prebuilt
 
 # --- Stage 1a: the official prebuilt binary. Default path, no compile. ---
-# Pin = :server-cuda at build b10133. Bump with scripts/update-llamacpp.sh
-FROM ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:22e0e3bfe967af4fd1df6a918022abbfd4e72e4d40a4769e616a4176790acbcb AS llama-prebuilt
+# Pin = :server-cuda. The digest below currently resolves to build b13326 (commit 0da2b846c)
+# (verified with `llama-server --version` inside a running container -- the tag
+# comment drifted from the digest once already, so check the binary, not this line).
+# Bump with scripts/update-llamacpp.sh
+FROM ghcr.io/ggml-org/llama.cpp:server-cuda@sha256:975f38f9d9eebbd53c0c0eeb76f9c1589683ac2bc659173836c79fcd0c5b0f10 AS llama-prebuilt
 
 # --- Stage 1b: build upstream from source with our patches on top. ---
 # Only used when LLAMACPP_VARIANT=source. Expensive (a CUDA build takes tens of
 # minutes), so it is opt-in and the prebuilt path stays the default.
 FROM nvidia/cuda:12.8.1-devel-ubuntu24.04 AS llama-source
-ARG LLAMACPP_REF=b10133
+# Source-build path only; keep in step with the digest above.
+ARG LLAMACPP_REF=b13326
 ARG CUDA_ARCHITECTURES=89
 ARG GCC_VERSION=14
 RUN apt-get update && apt-get install -y --no-install-recommends \
